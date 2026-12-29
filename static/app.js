@@ -662,6 +662,157 @@
   }
   document.addEventListener('click',e=>{if(!e.target.closest('.dest-wrap'))closeAc();});
 
+  // ── Trip planner ──────────────────────────────────────────────────────────────
+  // Plans every fill-up for a long drive, there and (optionally) back. The
+  // maths lives in planner.js; this part gathers prices and draws the result.
+  const TRIP_KEY='fuelTripSettings';
+  const TRIP_FIELDS=['trip-from','trip-to','trip-road','trip-back','trip-local','trip-reserve','trip-own','vic-id'];
+  const TRIP_CTA='<i class="ti ti-map-2"></i> Plan My Fill-Ups';
+
+  function saveTrip(){
+    try{localStorage.setItem(TRIP_KEY,JSON.stringify(Object.fromEntries(
+      TRIP_FIELDS.map(id=>[id,document.getElementById(id).value]))));}catch{}
+  }
+  function loadTrip(){
+    try{
+      const t=JSON.parse(localStorage.getItem(TRIP_KEY))||{};
+      TRIP_FIELDS.forEach(id=>{if(t[id]!=null)document.getElementById(id).value=t[id];});
+    }catch{}
+  }
+
+  // One call for the whole state. The free FuelCheck plan allows 2,500 calls a
+  // month, and sampling "nearby" every 10 km would use about 200 per trip.
+  async function fetchAllNSW(){
+    const token=await getNSWToken();
+    const r=await fetch('https://api.onegov.nsw.gov.au/FuelPriceCheck/v1/fuel/prices',{headers:{
+      Authorization:`Bearer ${token}`,apikey:NSW_API_KEY,'Content-Type':'application/json; charset=utf-8',
+      transactionid:String(Date.now()),requesttimestamp:new Date().toLocaleString('en-AU',{timeZone:'UTC'}).replace(',','')}});
+    if(!r.ok)throw new Error('error '+r.status);
+    return r.json();
+  }
+
+  function uuid4(){
+    const b=crypto.getRandomValues(new Uint8Array(16));
+    b[6]=b[6]&15|64;b[8]=b[8]&63|128;
+    return [...b].map((v,i)=>([4,6,8,10].includes(i)?'-':'')+v.toString(16).padStart(2,'0')).join('');
+  }
+  async function fetchAllVIC(consumerId){
+    const r=await fetch('https://api.fuel.service.vic.gov.au/open-data/v1/fuel/prices',
+      {headers:{'x-consumer-id':consumerId,'x-transactionid':uuid4()}});
+    if(!r.ok)throw new Error('error '+r.status);
+    return r.json();
+  }
+
+  async function roadRoute(from,to,road){
+    const via=TripPlanner.orderVia(from,to,TripPlanner.ROADS[road].via);
+    const path=[from,...via,to].map(p=>p.join(',')).join(':');
+    const r=await fetch(`https://api.tomtom.com/routing/1/calculateRoute/${path}/json?key=${TOMTOM_KEY}&travelMode=car&routeType=fastest`,
+      {signal:AbortSignal.timeout(20000)});
+    if(!r.ok)throw new Error('TomTom could not find that route (error '+r.status+')');
+    const route=(await r.json()).routes[0];
+    return{km:route.summary.lengthInMeters/1000,mins:route.summary.travelTimeInSeconds/60,
+      points:route.legs.flatMap(l=>l.points.map(p=>[p.latitude,p.longitude]))};
+  }
+
+  async function planTrip(){
+    const val=id=>document.getElementById(id).value.trim();
+    const num=(id,dflt)=>{const v=parseFloat(val(id));return Number.isFinite(v)?v:dflt;};
+    const btn=document.getElementById('trip-btn'),out=document.getElementById('trip-results');
+    const say=t=>{btn.innerHTML=`<span class="spinner"></span> ${t}`;};
+    clearMessages();saveSettings();saveTrip();
+    out.innerHTML='';
+    if(!val('trip-to')){showErr('Enter where you are driving to.');return;}
+    btn.disabled=true;
+    try{
+      const fuel=val('fueltype'),tank=num('tank',60),economy=num('economy',8.5);
+      const reserve=Math.max(0,num('trip-reserve',8)),width=num('corridor-width',5);
+      const notes=[];
+
+      say('Finding places…');
+      let from;
+      if(val('trip-from'))from=await geocode(val('trip-from'));
+      else{if(!userLat)await detectLocation();from=[userLat,userLon];}
+      const to=await geocode(val('trip-to'));
+
+      say('Working out the route…');
+      const drives=[{name:'Way there',...await roadRoute(from,to,val('trip-road'))}];
+      if(val('trip-back')!=='none')drives.push({name:'Way home',...await roadRoute(to,from,val('trip-back'))});
+
+      say('Getting fuel prices…');
+      const stations=[];
+      try{stations.push(...TripPlanner.parseNSW(await fetchAllNSW(),fuel));}
+      catch(e){notes.push(`NSW prices didn't load (${e.message}).`);}
+      if(val('vic-id')){
+        try{stations.push(...TripPlanner.parseVIC(await fetchAllVIC(val('vic-id')),fuel));}
+        catch(e){notes.push(`Victorian prices didn't load (${e.message}). Add prices you've looked up under "Prices I've found".`);}
+      }
+      const own=TripPlanner.parseOwn(val('trip-own'));
+      own.bad.forEach(l=>notes.push(`Couldn't read "${l}". Write it like: APCO Bairnsdale, 187.5`));
+      const mine=[];
+      for(const o of own.good){
+        if(mine.length)await new Promise(r=>setTimeout(r,1100)); // Nominatim allows one lookup a second
+        try{const[lat,lon]=await geocode(o.name);mine.push({...o,lat,lon,address:'',own:true,source:'Your price'});}
+        catch{notes.push(`Couldn't find "${o.name}" on the map. Try just the town name.`);}
+      }
+      stations.push(...mine);
+
+      say('Choosing fill-ups…');
+      // Both drives are planned as one long road, so a cheap fill on the way
+      // there can carry over into the drive home.
+      const local=drives.length>1?Math.max(0,num('trip-local',0)):0;
+      let base=0;const along=[];
+      drives.forEach((d,i)=>{
+        d.base=base;
+        along.push(...TripPlanner.thin(TripPlanner.placeOnRoute(stations,d.points,d.km,width))
+          .map(s=>({...s,drive:i,kmIn:s.pos,pos:s.pos+d.base})));
+        base+=d.km+local;
+      });
+      const totalKm=base-local;
+      mine.filter(m=>!along.some(s=>s.own&&s.name===m.name))
+        .forEach(m=>notes.push(`${m.name} is more than ${width} km off your route, so it was left out.`));
+      const p=TripPlanner.plan({stations:along,totalKm,economy,tank,reserve,
+        startFuel:tank*num('gauge',25)/100});
+      renderTrip(p,drives,{fuel,vic:stations.some(s=>s.source.startsWith('Servo Saver'))});
+      if(notes.length)showWarn(notes.map(escapeHtml).join('<br>'));
+    }catch(e){showErr(escapeHtml(e.message));}
+    btn.disabled=false;btn.innerHTML=TRIP_CTA;
+  }
+
+  function renderTrip(p,drives,t){
+    const out=document.getElementById('trip-results');
+    const where=km=>{
+      const d=[...drives].reverse().find(x=>km>=x.base)||drives[0];
+      return `${Math.round(Math.min(km-d.base,d.km))} km into the ${d.name.toLowerCase()}`;
+    };
+    const time=m=>`${Math.floor(m/60)} h ${String(Math.round(m%60)).padStart(2,'0')} min`;
+    if(!p.ok){
+      out.innerHTML=`<div class="err-box">No safe plan: you'd run low about ${where(p.gap.from)}, and ${p.gap.to==null?`there's no station with a known ${escapeHtml(t.fuel)} price after that`:`the next station with a known ${escapeHtml(t.fuel)} price is about ${where(p.gap.to)}`}.<br><br>Add a price for a town before you'd run low under "Prices I've found", or check your tank size, current level and reserve.</div>`;
+      return;
+    }
+    const total=drives.reduce((s,d)=>s+d.km,0);
+    let html=`<div class="res-hdr"><h2>Your fill-ups</h2><span class="res-meta">${Math.round(total)} km · ${p.stops.length} stop${p.stops.length===1?'':'s'} · ${p.litres.toFixed(0)} L · $${p.cost.toFixed(2)}</span></div>`;
+    drives.forEach((d,i)=>{
+      html+=`<div class="trip-leg">${d.name} · ${Math.round(d.km)} km · about ${time(d.mins)} driving</div>`;
+      const stops=p.stops.filter(s=>s.drive===i);
+      if(!stops.length)html+='<div class="trip-none">No fill-up needed.</div>';
+      stops.forEach(s=>{
+        html+=`<div class="scard">
+          <div>
+            <div class="sc-top"><span class="sc-name">${escapeHtml(s.name)}</span><span class="bbadge">${escapeHtml(s.source)}</span></div>
+            <div class="sc-meta"><span>${Math.round(s.kmIn)} km in, about ${time(s.kmIn/d.km*d.mins)}</span><span>${s.off.toFixed(1)} km off route</span></div>
+            ${s.address?`<div class="sc-meta"><span>${escapeHtml(s.address)}</span></div>`:''}
+            <div class="worth-it good">${s.full?'Fill the tank':`Add ${s.litres.toFixed(0)} L`} · arrive with about ${s.arrive.toFixed(0)} L</div>
+            <a class="nav-link" href="https://waze.com/ul?ll=${s.lat},${s.lon}&navigate=yes" target="_blank"><i class="ti ti-navigation"></i> Navigate via Waze</a>
+          </div>
+          <div class="price-col"><div class="p-eff">$${s.price.toFixed(3)}</div><div class="p-sub">per litre</div><div class="p-total">${s.litres.toFixed(1)} L · $${s.cost.toFixed(2)}</div></div>
+        </div>`;
+      });
+    });
+    out.innerHTML=html+`<div class="trip-note">You'd finish with about ${p.endFuel.toFixed(0)} L. Opening hours aren't in the price data, so check them for night stops. Prices change, so plan again just before you leave.${t.vic?' Victorian prices: © State of Victoria accessed via the Victorian Government Service Victoria Platform.':''}</div>`;
+    out.scrollIntoView({behavior:'smooth',block:'start'});
+  }
+
   // init
   loadSettings();
+  loadTrip();
   updateSummary();

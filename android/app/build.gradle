@@ -55,7 +55,7 @@ dependencies {
 // re-copy step that's easy to forget and silently drift out of date.
 tasks.register('syncWebAssets', Copy) {
     from("${rootDir}/../static") {
-        include 'style.css', 'app.js'
+        include 'style.css', 'planner.js', 'app.js'
     }
     into "${projectDir}/src/main/assets"
 }
