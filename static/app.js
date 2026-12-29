@@ -772,7 +772,7 @@
         .forEach(m=>notes.push(`${m.name} is more than ${width} km off your route, so it was left out.`));
       const p=TripPlanner.plan({stations:along,totalKm,economy,tank,reserve,
         startFuel:tank*num('gauge',25)/100});
-      renderTrip(p,drives,{totalKm,fuel,reserve});
+      renderTrip(p,drives,{fuel,vic:stations.some(s=>s.source.startsWith('Servo Saver'))});
       if(notes.length)showWarn(notes.map(escapeHtml).join('<br>'));
     }catch(e){showErr(escapeHtml(e.message));}
     btn.disabled=false;btn.innerHTML=TRIP_CTA;
@@ -808,7 +808,7 @@
         </div>`;
       });
     });
-    out.innerHTML=html+`<div class="trip-note">You'd finish with about ${p.endFuel.toFixed(0)} L. Opening hours aren't in the price data, so check them for night stops. Prices change, so plan again just before you leave.</div>`;
+    out.innerHTML=html+`<div class="trip-note">You'd finish with about ${p.endFuel.toFixed(0)} L. Opening hours aren't in the price data, so check them for night stops. Prices change, so plan again just before you leave.${t.vic?' Victorian prices: © State of Victoria accessed via the Victorian Government Service Victoria Platform.':''}</div>`;
     out.scrollIntoView({behavior:'smooth',block:'start'});
   }
 
