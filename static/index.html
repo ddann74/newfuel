@@ -39,6 +39,27 @@
     </div>
   </div>
 
+  <!-- Trip planner: every fill-up for a long drive -->
+  <details class="card adv" id="trip-card">
+    <summary class="sec-label adv-summary"><i class="ti ti-map-2"></i> Plan a long trip</summary>
+    <div class="g2" style="margin-top:1rem">
+      <div class="field"><label for="trip-from">Leaving from</label><input type="text" id="trip-from" placeholder="Blank = where I am now"></div>
+      <div class="field"><label for="trip-to">Driving to</label><input type="text" id="trip-to" placeholder="e.g. Traralgon"></div>
+      <div class="field"><label for="trip-road">Road there</label>
+        <select id="trip-road"><option value="fastest">Fastest</option><option value="hume">Hume Highway</option><option value="coast">Princes Highway (coast)</option></select></div>
+      <div class="field"><label for="trip-back">Road home</label>
+        <select id="trip-back"><option value="none">One way only</option><option value="fastest">Fastest</option><option value="hume">Hume Highway</option><option value="coast">Princes Highway (coast)</option></select></div>
+      <div class="field"><label for="trip-reserve">Always keep at least (L)</label><input type="number" id="trip-reserve" value="8" min="0" max="50"></div>
+      <div class="field"><label for="trip-local">Driving while there (km)</label><input type="number" id="trip-local" value="0" min="0" max="3000" step="10"></div>
+    </div>
+    <div class="field" style="margin-top:.875rem"><label for="trip-own">Prices I've found, one per line</label>
+      <textarea id="trip-own" rows="3" placeholder="APCO Bairnsdale, 187.5"></textarea></div>
+    <div class="field" style="margin-top:.875rem"><label for="vic-id">Servo Saver key for Victorian prices (<a href="https://service.vic.gov.au/find-services/transport-and-driving/servo-saver/help-centre/servo-saver-public-api" target="_blank">apply free</a>)</label>
+      <input type="password" id="vic-id" autocomplete="off" placeholder="Saved only on this device"></div>
+    <div class="trip-note">Fuel type, economy, tank size, current level and corridor width come from Advanced Settings. The Hume and Princes choices are for trips between NSW and Victoria.</div>
+    <button class="cta" id="trip-btn" onclick="planTrip()"><i class="ti ti-map-2"></i> Plan My Fill-Ups</button>
+  </details>
+
   <!-- Advanced settings - collapsed by default, sensible defaults used otherwise -->
   <details class="card adv">
     <summary class="sec-label adv-summary"><i class="ti ti-adjustments"></i> Advanced Settings</summary>
@@ -147,6 +168,8 @@
 
   <div id="error-box" style="display:none" class="err-box"></div>
   <div id="warn-box" style="display:none" class="warn-box"></div>
+
+  <div id="trip-results"></div>
 
   <!-- Results -->
   <div id="results-section" style="display:none">
